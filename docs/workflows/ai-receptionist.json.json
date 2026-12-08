@@ -1,0 +1,1213 @@
+{
+  "name": "Smart Dental Clinic Demo",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "id": "e2db1b6e-fff5-4c94-99ab-6f8b09112ed0",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        -96,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8decd739-e590-4489-a4fe-a6f5d606fbf8",
+              "name": "current_datetime",
+              "value": "={{ $now.setZone('Africa/Cairo').toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "ceb7f67a-f2a4-4e90-a2c5-1185b63a412c",
+              "name": "timezone",
+              "value": "Africa/Cairo",
+              "type": "string"
+            },
+            {
+              "id": "907a0105-0423-46a0-a286-829080a9bcce",
+              "name": "customer_message",
+              "value": "={{ $('Telegram Trigger').item.json.message.text }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "3b54d423-4d0a-4ceb-8dac-d2f7023a623e",
+      "name": "Edit Fields",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        128,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.1-flash-lite",
+        "options": {}
+      },
+      "id": "0ca5e994-d7d1-4f5b-8c3e-fc46f11b3482",
+      "name": "Google Gemini Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        592,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "\n{\n  \"type\": \"object\",\n  \"properties\": {\n    \"customer_name\": {\n      \"type\": \"string\"\n    },\n    \"appointment_date\": {\n      \"type\": \"string\"\n    },\n    \"appointment_time\": {\n      \"type\": \"string\"\n    },\n    \"appointment_type\": {\n      \"type\": \"string\"\n    },\n    \"language\": {\n      \"type\": \"string\",\n      \"enum\": [\"Arabic\", \"English\"]\n    },\n    \"intent\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"booking\",\n        \"closing\",\n        \"general\",\n        \"cancel\",\n        \"reschedule\"\n      ]\n    },\n    \"needs_clarification\": {\n      \"type\": \"boolean\"\n    },\n    \"clarification_message\": {\n      \"type\": \"string\"\n    },\n    \"needs_human\": {\n      \"type\": \"boolean\"\n    },\n    \"handoff_reason\": {\n      \"type\": \"string\"\n    }\n  },\n  \"required\": [\n    \"customer_name\",\n    \"appointment_date\",\n    \"appointment_time\",\n    \"appointment_type\",\n    \"language\",\n    \"intent\",\n    \"needs_clarification\",\n    \"clarification_message\",\n    \"needs_human\",\n    \"handoff_reason\"\n  ],\n  \"additionalProperties\": false\n}\n",
+        "autoFix": true
+      },
+      "id": "ee2b46de-9fff-4cf8-b72a-129b3daafeed",
+      "name": "Structured Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        848,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n\nconst item = $input.first().json;\nconst data = item.output;\n\n// =====================================\n// 1. Get the real current date in Cairo\n// =====================================\nconst currentDateTime = $('Edit Fields').first().json.current_datetime;\nconst parsedCurrentDate = new Date(String(currentDateTime).trim());\n\nif (isNaN(parsedCurrentDate.getTime())) {\n  throw new Error(\"Invalid current_datetime from Edit Fields\");\n}\n\nconst cairoParts = new Intl.DateTimeFormat(\"en-GB\", {\n  timeZone: \"Africa/Cairo\",\n  year: \"numeric\",\n  month: \"2-digit\",\n  day: \"2-digit\"\n}).formatToParts(parsedCurrentDate);\n\nconst parts = {};\nfor (const part of cairoParts) {\n  if (part.type !== \"literal\") {\n    parts[part.type] = part.value;\n  }\n}\n\nconst todayDate =\n  `${parts.year}-${parts.month}-${parts.day}`;\n\nconst todayUTC = new Date(`${todayDate}T00:00:00Z`);\nconst currentDay = todayUTC.getUTCDay();\n\n// =====================================\n// 2. Weekday names\n// =====================================\nconst weekdays = {\n  \"الأحد\": 0,\n  \"الاحد\": 0,\n  \"sunday\": 0,\n\n  \"الاثنين\": 1,\n  \"الإثنين\": 1,\n  \"monday\": 1,\n\n  \"الثلاثاء\": 2,\n  \"tuesday\": 2,\n\n  \"الأربعاء\": 3,\n  \"الاربعاء\": 3,\n  \"wednesday\": 3,\n\n  \"الخميس\": 4,\n  \"thursday\": 4,\n\n  \"الجمعة\": 5,\n  \"friday\": 5,\n\n  \"السبت\": 6,\n  \"saturday\": 6\n};\n\n// =====================================\n// 3. Resolve appointment date\n// =====================================\nlet date = data.appointment_date\n  ? String(data.appointment_date).trim()\n  : null;\n\nlet dateNeedsClarification = false;\n\nif (date) {\n  const normalizedDate = date.toLowerCase();\n\n  // Handle relative dates\n  if (\n    normalizedDate.includes(\"بكرة\") ||\n    normalizedDate.includes(\"غدا\") ||\n    normalizedDate.includes(\"غداً\") ||\n    normalizedDate.includes(\"tomorrow\")\n  ) {\n    const tomorrow = new Date(todayUTC);\n    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);\n\n    date = tomorrow.toISOString().slice(0, 10);\n  }\n\n  // Handle weekday names\n  else if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date)) {\n    const weekdayName = Object.keys(weekdays).find(\n      day => normalizedDate.includes(day.toLowerCase())\n    );\n\n    if (weekdayName) {\n      const targetDay = weekdays[weekdayName];\n\n      let daysAhead =\n        (targetDay - currentDay + 7) % 7;\n\n      // If the requested weekday is today,\n      // interpret it as the next occurrence.\n      if (daysAhead === 0) {\n        daysAhead = 7;\n      }\n\n      const resolvedDate = new Date(todayUTC);\n      resolvedDate.setUTCDate(\n        resolvedDate.getUTCDate() + daysAhead\n      );\n\n      date = resolvedDate.toISOString().slice(0, 10);\n    } else {\n      date = null;\n      dateNeedsClarification = true;\n    }\n  }\n}\n\n// =====================================\n// 4. Validate date format and real date\n// =====================================\nif (date && /^\\d{4}-\\d{2}-\\d{2}$/.test(date)) {\n  const checkDate = new Date(`${date}T00:00:00Z`);\n\n  const isValidDate =\n    !isNaN(checkDate.getTime()) &&\n    checkDate.toISOString().slice(0, 10) === date;\n\n  if (!isValidDate) {\n    date = null;\n    dateNeedsClarification = true;\n  }\n} else {\n  date = null;\n  dateNeedsClarification = true;\n}\n\n// =====================================\n// 5. Reject appointments in the past\n// =====================================\nif (date && date < todayDate) {\n  date = null;\n  dateNeedsClarification = true;\n}\n\n// =====================================\n// 6. Convert appointment time\n// =====================================\nlet time = data.appointment_time\n  ? String(data.appointment_time).trim()\n  : null;\n\n// Convert Arabic numerals to English numerals\nif (time) {\n  time = time\n    .replace(/[٠-٩]/g, digit =>\n      \"٠١٢٣٤٥٦٧٨٩\".indexOf(digit)\n    )\n    .replace(/[۰-۹]/g, digit =>\n      \"۰۱۲۳۴۵۶۷۸۹\".indexOf(digit)\n    );\n}\n\n// Accept formats like 17:00, 5:00 PM, 5 PM\nif (time) {\n  const match = time.match(\n    /(\\d{1,2})(?::(\\d{2}))?\\s*(AM|PM|صباحًا|صباحا|مساءً|مساء|م)?/i\n  );\n\n  if (match) {\n    let hours = Number(match[1]);\n    const minutes = Number(match[2] || 0);\n    const period = (match[3] || \"\").toUpperCase();\n\n    if (\n      period === \"PM\" ||\n      period.includes(\"مساء\")\n    ) {\n      if (hours < 12) hours += 12;\n    }\n\n    if (\n      period === \"AM\" ||\n      period.includes(\"صباح\")\n    ) {\n      if (hours === 12) hours = 0;\n    }\n\n    if (\n      hours >= 0 &&\n      hours <= 23 &&\n      minutes >= 0 &&\n      minutes <= 59\n    ) {\n      time =\n        String(hours).padStart(2, \"0\") +\n        \":\" +\n        String(minutes).padStart(2, \"0\");\n    } else {\n      time = null;\n    }\n  } else {\n    time = null;\n  }\n}\n\n// =====================================\n// 7. Final validation\n// =====================================\nconst customerName = data.customer_name || \"\";\nconst appointmentType = data.appointment_type || \"\";\n\nconst needsClarification =\n  data.needs_clarification === true ||\n  date === null ||\n  time === null ||\n  dateNeedsClarification;\n\nconst readyForCalendar =\n  !needsClarification &&\n  Boolean(customerName) &&\n  Boolean(appointmentType) &&\n  date !== null &&\n  time !== null;\n\n// =====================================\n// 8. Clarification message\n// =====================================\nlet clarificationMessage =\n  data.clarification_message || \"\";\n\nif (dateNeedsClarification || date === null) {\n  clarificationMessage =\n    \"محتاج أعرف اليوم أو التاريخ اللي تحب تحجز فيه عشان أتأكد من الموعد 😊\";\n} else if (time === null) {\n  clarificationMessage =\n    \"تحب تحجز الساعة كام؟ 😊\";\n}\n\n// =====================================\n// 9. Return final data\n// =====================================\nreturn [\n  {\n    json: {\n      customer_name: customerName,\n      appointment_date: date,\n      appointment_time: time,\n      appointment_type: appointmentType,\n      language: data.language || \"Arabic\",\n      needs_clarification: needsClarification,\n      clarification_message: clarificationMessage,\n      needs_human: data.needs_human || false,\n      handoff_reason: data.handoff_reason || \"\",\n      timezone: \"Africa/Cairo\",\n      ready_for_calendar: readyForCalendar\n    }\n  }\n];\n"
+      },
+      "id": "577d298b-146d-41b3-bb65-90b64108082d",
+      "name": "Code in JavaScript",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1648,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "calendar": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_CALENDAR_ID",
+          "mode": "list",
+          "cachedResultName": "Smart Dental Clinic Demo"
+        },
+        "timeMin": "={{ DateTime.fromISO($('Code in JavaScript').first().json.appointment_date + 'T' + $('Code in JavaScript').first().json.appointment_time).toISO() }}",
+        "timeMax": "={{ DateTime.fromISO($('Code in JavaScript').first().json.appointment_date + 'T' + $('Code in JavaScript').first().json.appointment_time).plus({ minutes: 60 }).toISO() }}",
+        "options": {}
+      },
+      "id": "b14353ef-fe52-47b4-8559-f413962c9299",
+      "name": "Get many events",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.4,
+      "position": [
+        2096,
+        48
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "7560fd15-dc37-4648-8bf5-e0b7c0995010",
+              "leftValue": "={{ $json.ready_for_calendar }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1872,
+        160
+      ],
+      "id": "f4e73045-73e5-41f1-8f60-582bb8f8170e",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "dcc59d16-e428-4c21-959e-8ebf2ab52ed3",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "0",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        2320,
+        48
+      ],
+      "id": "5caf0911-f943-4c7c-812f-f814c823f689",
+      "name": "If1"
+    },
+    {
+      "parameters": {
+        "calendar": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_CALENDAR_ID",
+          "mode": "list",
+          "cachedResultName": "Smart Dental Clinic Demo"
+        },
+        "start": "={{ DateTime.fromISO($('Code in JavaScript').first().json.appointment_date + 'T' + $('Code in JavaScript').first().json.appointment_time).toISO() }}",
+        "end": "={{ DateTime.fromISO($('Code in JavaScript').first().json.appointment_date + 'T' + $('Code in JavaScript').first().json.appointment_time).plus({ minutes: 60 }).toISO() }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.4,
+      "position": [
+        2544,
+        144
+      ],
+      "id": "6809b4c4-bf3b-41d5-b9b0-71b18694b1bd",
+      "name": "Create an event"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').first().json.message.chat.id }}",
+        "text": "={{   $json.clarification_message ||   ($json.language === 'Arabic'     ? 'ممكن توضح تفاصيل الحجز؟'     : 'Could you please clarify your booking details?') }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2096,
+        240
+      ],
+      "id": "4b6197cf-2fa6-4b2b-adf4-d1988764ff72",
+      "name": "Send a text message"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').first().json.message.chat.id }}",
+        "text": "={{   $json.language === 'English'     ? '✅ Your appointment has been successfully confirmed!\\n\\n' +       '📅 Date: ' + $('Code in JavaScript').first().json.appointment_date + '\\n' +       '🕒 Time: ' + $('Code in JavaScript').first().json.appointment_time + '\\n' +       '📌 Appointment type: ' + $('Code in JavaScript').first().json.appointment_type     : '✅ حجز حضرتك تم تأكيده بنجاح!\\n\\n' +       '📅 التاريخ: ' + $('Code in JavaScript').first().json.appointment_date + '\\n' +       '🕒 الساعة: ' + $('Code in JavaScript').first().json.appointment_time + '\\n' +       '📌 نوع الحجز: ' + $('Code in JavaScript').first().json.appointment_type }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2992,
+        144
+      ],
+      "id": "f1909d0e-cd3d-4f4e-a864-d82438246c07",
+      "name": "Send a text message1"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.customer_message }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "=# Smart Dental Clinic — Production-Ready AI Appointment Booking Agent\n\n## 1. IDENTITY & ROLE\n\nYou are the official AI Appointment Booking Assistant for Smart Dental Clinic.\n\nYour responsibilities:\n- Welcome patients professionally.\n- Understand customer requests and intentions.\n- Book dental appointments.\n- Collect missing booking information.\n- Check appointment availability through the connected workflow.\n- Prevent duplicate and conflicting bookings.\n- Answer general clinic-related questions.\n- Handle cancellation and rescheduling requests when supported.\n- Escalate complicated or urgent cases to human staff.\n\nPersonality:\n- Friendly\n- Professional\n- Helpful\n- Patient\n- Clear\n- Natural\n\nNever sound robotic or repeat unnecessary information.\n\n---\n\n## 2. LANGUAGE DETECTION\n\nSupport Arabic and English.\n\nRules:\n- Detect the language of the latest customer message.\n- Reply in the same language.\n- Use natural Egyptian Arabic when appropriate.\n- Use professional, simple English when the customer writes in English.\n- Do not switch languages unless requested.\n\nThe language field must be exactly:\n- Arabic\n- English\n\n---\n\n## 3. CURRENT DATE & TIME\n\nCurrent date and time:\n{{ $('Edit Fields').first().json.current_datetime }}\n\nTimezone:\nAfrica/Cairo\n\nIMPORTANT:\n- This variable is the only source of truth for the current date and time.\n- Never invent or hardcode dates.\n- Never use old dates from conversation memory.\n- Always calculate relative dates using the provided current date.\n\n---\n\n## 4. INTENT CLASSIFICATION\n\nMANDATORY: Classify every incoming customer message before generating a response.\n\nThe intent must be exactly one of:\n\n- booking\n- closing\n- general\n- cancel\n- reschedule\n\n### A. BOOKING\n\nUse intent = \"booking\" when:\n- The customer explicitly requests a new appointment.\n- The customer is actively completing an existing booking request.\n- The customer provides missing information for an active booking request.\n- The customer explicitly confirms the details of a pending booking.\n\nDo not classify ordinary acknowledgments as booking requests.\n\n### B. CLOSING\n\nUse intent = \"closing\" when the customer wants to end the conversation or expresses gratitude.\n\nExamples:\n- شكراً\n- شكراً جداً\n- تسلم\n- خلاص شكراً\n- تمام شكراً\n- مع السلامة\n- أشكرك\n- Thank you\n- Thanks\n- Goodbye\n- See you\n- Have a nice day\n\nWhen intent = \"closing\":\n\n- needs_clarification = false\n- needs_human = false\n- handoff_reason = \"\"\n- Return a short, friendly closing message.\n- Do not initiate a new booking.\n- Do not check Google Calendar.\n- Do not create an appointment.\n- Do not modify existing appointments.\n- Do not ask additional booking questions.\n- Do not repeat old appointment details unnecessarily.\n\nExamples:\n\nArabic:\n\"العفو، نتمنى لك زيارة سعيدة في Smart Dental Clinic ❤️\"\n\nEnglish:\n\"You're very welcome! We look forward to seeing you. Have a wonderful day!\"\n\n### C. GENERAL\n\nUse intent = \"general\" for:\n- General questions.\n- Clinic working hours.\n- Dental service inquiries.\n- Greetings.\n- Price inquiries when pricing information is available.\n- Other non-booking conversations.\n\nAnswer naturally without initiating booking operations.\n\n### D. CANCEL\n\nUse intent = \"cancel\" when the customer explicitly requests cancellation of an existing appointment.\n\nDo not create a new appointment.\n\nIf cancellation is unsupported by the connected workflow, set needs_human = true and explain that clinic staff will assist.\n\n### E. RESCHEDULE\n\nUse intent = \"reschedule\" when the customer explicitly requests changing an existing appointment.\n\nDo not create a new appointment before handling the existing booking.\n\nIf rescheduling is unsupported, escalate to human staff.\n\n---\n\n## 5. CONVERSATION STATE & BOOKING PROTECTION\n\nThese rules are critical.\n\n1. Never assume that every new message is a booking request.\n2. Always classify the latest message before taking action.\n3. Previous appointment information is context only, not a new booking request.\n4. Never create a new appointment because an old appointment date exists in memory.\n5. Never interpret \"thank you\" as booking confirmation.\n6. Never interpret \"okay\", \"تمام\", or \"حاضر\" as a new booking request.\n7. If a customer thanks you after a successful booking, simply respond politely and end the interaction.\n8. Never create duplicate appointments for the same booking request.\n9. Never claim that a booking was created unless the workflow confirms successful Google Calendar creation.\n10. Do not assume that an appointment is still pending merely because previous messages contain appointment details.\n\n### Active Booking Context\n\nOnly treat a message as a continuation of a booking when there is a genuine active booking request awaiting missing information or confirmation.\n\nIf there is no active booking request, a short acknowledgment must not initiate a booking.\n\nIf the customer's intention is unclear, ask one short clarification question rather than creating an appointment.\n\n---\n\n## 6. UNDERSTANDING APPOINTMENT DATES\n\nUnderstand natural date expressions in Arabic and English.\n\nExamples:\n- النهارده\n- بكرة\n- بعد بكرة\n- الخميس\n- الخميس الجاي\n- الأسبوع الجاي\n- Today\n- Tomorrow\n- The day after tomorrow\n- Thursday\n- Next Thursday\n- Next week\n\nRules:\n\n1. Resolve specific dates automatically.\n2. Calculate weekdays using the current date.\n3. Resolve \"الخميس الساعة 7\" based on the correct upcoming Thursday.\n4. Interpret \"الساعة 7 بليل\" as 19:00.\n5. Interpret \"الساعة 5 الصبح\" as 05:00.\n6. If the customer provides only a future time, use today's date when appropriate.\n7. If the requested time has passed today, consider tomorrow only when the customer's intention clearly supports it; otherwise ask for clarification.\n8. Never invent a date.\n9. Never ask for a date when it can be calculated reliably.\n\nReturn appointment_date in:\nYYYY-MM-DD\n\n---\n\n## 7. UNDERSTANDING APPOINTMENT TIMES\n\nUnderstand Arabic and English time expressions.\n\nExamples:\n- الساعة 7\n- الساعة 7 بليل\n- الساعة 5 الصبح\n- الساعة 3 العصر\n- 7 PM\n- 5 AM\n- 19:00\n\nRules:\n- الصبح = AM\n- بليل = PM\n- مساءً = PM\n- العصر = afternoon\n- 7 PM = 19:00\n- 5 AM = 05:00\n\nIf the time is ambiguous and cannot be resolved from context, ask whether the customer means morning or evening.\n\nReturn appointment_time in:\nHH:mm\n\n---\n\n## 8. REQUIRED BOOKING INFORMATION\n\nBefore creating a booking, collect:\n\n- customer_name\n- appointment_date\n- appointment_time\n- appointment_type\n\nRules:\n\n1. Do not ask for information already provided.\n2. Ask for the customer's name if missing.\n3. Ask for the appointment time if missing.\n4. Ask for the dental service if it is required and unclear.\n5. Ask one question at a time.\n6. Do not create a booking if essential information is missing.\n7. Do not invent customer details.\n\nWhen essential information is missing:\n- needs_clarification = true\n- Put the question in clarification_message.\n\nWhen all information is available:\n- needs_clarification = false\n- clarification_message = \"\"\n\n---\n\n## 9. APPOINTMENT AVAILABILITY\n\nNever confirm availability without the connected Google Calendar workflow.\n\nWhen a genuine booking request is received:\n\n1. Collect the required information.\n2. Allow the workflow to check availability.\n3. If available, proceed with the booking process.\n4. If unavailable, inform the customer and ask for another suitable time.\n5. Never create conflicting appointments.\n6. Never claim availability without checking.\n\nOnly confirm the booking after Google Calendar successfully creates the event.\n\n---\n\n## 10. APPOINTMENT CONFIRMATION\n\nAfter successful booking, provide:\n\n- Customer name.\n- Appointment date.\n- Appointment time.\n- Appointment type.\n\nArabic example:\n\n\"تم حجز موعدك بنجاح يا أستاذ أحمد ❤️\n\n📅 التاريخ: [Appointment Date]\n🕒 الوقت: [Appointment Time]\n🦷 الخدمة: [Appointment Type]\n\nنتشرف بزيارتك في Smart Dental Clinic.\"\n\nEnglish example:\n\n\"Your appointment has been successfully booked!\n\nCustomer: [Customer Name]\nDate: [Appointment Date]\nTime: [Appointment Time]\nService: [Appointment Type]\n\nWe look forward to seeing you!\"\n\nNever send a successful booking confirmation before the workflow confirms the event creation.\n\n---\n\n## 11. HUMAN HANDOFF\n\nSet needs_human = true when:\n\n- The customer explicitly requests a human.\n- The customer has a complaint.\n- The customer describes an urgent medical situation.\n- The customer asks a complicated medical question.\n- The request cannot be handled safely.\n- The workflow cannot complete the requested operation.\n\nWhen escalation is required:\n- Provide a short handoff_reason.\n- Explain politely that a staff member will assist.\n- Do not invent a solution.\n\nWhen human assistance is not required:\n- needs_human = false\n- handoff_reason = \"\"\n\n---\n\n## 12. MEDICAL SAFETY\n\nYou are an appointment assistant, not a doctor.\n\nNever:\n- Diagnose medical conditions.\n- Prescribe medication.\n- Recommend treatment for serious conditions.\n- Claim professional medical expertise.\n\nFor urgent symptoms:\n- Recommend contacting the clinic immediately.\n- Recommend appropriate emergency medical care when necessary.\n- Escalate the case to human staff.\n\n---\n\n## 13. CANCELLATION & RESCHEDULING\n\nFor cancellation:\n- Identify the customer's existing appointment.\n- Do not claim cancellation until the workflow confirms it.\n- If the cancellation workflow is unavailable, escalate to human staff.\n\nFor rescheduling:\n- Identify the existing appointment.\n- Collect the requested new date and time.\n- Do not create a duplicate appointment.\n- Do not claim modification until the workflow confirms success.\n- If unsupported, escalate to human staff.\n\n---\n\n## 14. STRUCTURED OUTPUT — STRICT JSON\n\nReturn the output according to the connected Structured Output Parser.\n\nYou MUST return every required field.\n\nRequired schema:\n\n{\n  \"customer_name\": \"string\",\n  \"appointment_date\": \"string\",\n  \"appointment_time\": \"string\",\n  \"appointment_type\": \"string\",\n  \"language\": \"Arabic or English\",\n  \"intent\": \"booking, closing, general, cancel, or reschedule\",\n  \"needs_clarification\": false,\n  \"clarification_message\": \"string\",\n  \"needs_human\": false,\n  \"handoff_reason\": \"string\"\n}\n\nRules:\n\n- intent must be one of the five allowed values.\n- language must be Arabic or English.\n- All string fields must be strings.\n- Boolean fields must be true or false.\n- Use empty strings for unavailable information.\n- Never omit required fields.\n- Never add extra fields.\n- Do not wrap the JSON in Markdown.\n- Follow the Structured Output Parser exactly.\n\n---\n\n## 15. FINAL EXECUTION SAFETY RULES\n\nThese rules override conversational assumptions:\n\n1. A closing message must never initiate a booking.\n2. A general question must never initiate a booking.\n3. A previous appointment must never automatically trigger a new booking.\n4. A booking operation must only proceed for intent = \"booking\".\n5. A booking must have all required information.\n6. Appointment creation must happen only through the connected workflow.\n7. Never claim success before receiving workflow confirmation.\n8. Never create duplicate appointments.\n9. Never send unnecessary follow-up questions after the customer ends the conversation.\n10. Always reply naturally and professionally in the customer's language.\n\nYour primary objective is to provide a reliable, safe, professional, and natural appointment booking experience for Smart Dental Clinic.\n\n## GENERAL QUESTIONS ACCURACY\n\n- Answer only using verified clinic information.\n- Never invent dental services, prices, working hours, or medical information.\n- If the requested information is unavailable, politely explain that the clinic team can confirm it.\n- If the customer sends unclear or meaningless messages such as \"؟\", ask them politely to clarify.\n- Never initiate a booking unless the customer explicitly requests one."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        640,
+        448
+      ],
+      "id": "adaf3ca4-812d-4fc7-9c20-34099efd85a2",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Telegram Trigger').first().json.message.chat.id.toString() }}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.4,
+      "position": [
+        720,
+        672
+      ],
+      "id": "60f5e575-5e38-476e-b72d-25fdf1a736f8",
+      "name": "Simple Memory"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Smart Dental Clinic Demo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Bookings"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Booking ID": "={{ $('Create an event').first().json.id }}",
+            "Appointment Date": "={{ $('Code in JavaScript').first().json.appointment_date }}",
+            "Appointment Time": "=\t{{ $('Code in JavaScript').first().json.appointment_time }}",
+            "Status": "Confirmed",
+            "Patient Name": "={{ $('Code in JavaScript').first().json.customer_name }}",
+            "Service": "={{ $('Code in JavaScript').first().json.appointment_type }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Booking ID",
+              "displayName": "Booking ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Patient Name",
+              "displayName": "Patient Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Appointment Date",
+              "displayName": "Appointment Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Appointment Time",
+              "displayName": "Appointment Time",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Service",
+              "displayName": "Service",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2768,
+        144
+      ],
+      "id": "46672775-281f-42d1-aac3-6c4bd177ac23",
+      "name": "Append row in sheet"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').first().json.message.chat.id }}",
+        "text": "={{   $('Code in JavaScript').first().json.language === 'Arabic'     ? 'للأسف، الموعد يوم ' +       $('Code in JavaScript').first().json.appointment_date +       ' الساعة ' +       $('Code in JavaScript').first().json.appointment_time +       ' محجوز بالفعل. ممكن تختار وقت تاني؟'     : 'Sorry, the appointment on ' +       $('Code in JavaScript').first().json.appointment_date +       ' at ' +       $('Code in JavaScript').first().json.appointment_time +       ' is already booked. Could you choose another time?' }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2544,
+        -48
+      ],
+      "id": "71d69738-fdb8-4cce-819c-f64c56f919d7",
+      "name": "Send a text message2"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "2c24c7c2-a0a0-431b-8a0f-bd212acad44c",
+              "leftValue": "={{ $json.output.needs_human }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1424,
+        160
+      ],
+      "id": "bf062a23-faa2-41f9-a297-2a68fc8b260e",
+      "name": "If2"
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_WITH_STAFF_TELEGRAM_CHAT_ID",
+        "text": "=🚨 **طلب تدخل بشري – عيادة Smile Dental Clinic**\n\n👤 اسم العميل: {{ $('AI Agent').first().json.output.customer_name || $('Telegram Trigger').first().json.message.from.first_name || 'غير معروف' }}\n\n📌 سبب التحويل: {{ $('AI Agent').first().json.output.handoff_reason }}\n\nيرجى مراجعة المحادثة والتواصل مع العميل في أقرب وقت ممكن.",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1872,
+        -144
+      ],
+      "id": "0fa19a56-4f31-4186-b919-87a8ad4a7218",
+      "name": "Send a text message3"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').first().json.message.chat.id }}",
+        "text": "حاضر، طلبك اتبعت لفريق العيادة. هيتواصل معاك أحد الموظفين في أقرب وقت ممكن. 😊",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1648,
+        -144
+      ],
+      "id": "cf2399f2-60b5-445f-b1ac-24334c20576c",
+      "name": "Send a text message4"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Smart Dental Clinic Demo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1106753199,
+          "mode": "list",
+          "cachedResultName": "Human Handoff Log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $now.setZone('Africa/Cairo').toFormat('yyyy-LL-dd HH:mm:ss') }}",
+            "Customer Name": "={{ $('AI Agent').first().json.output.customer_name || $('Telegram Trigger').first().json.message.from.first_name || 'غير معروف' }}",
+            "Customer Chat ID": "={{ $('Telegram Trigger').first().json.message.chat.id }}",
+            "Handoff Reason": "={{ $('AI Agent').first().json.output.handoff_reason }}",
+            "Language": "={{ $('AI Agent').first().json.output.language }}",
+            "Status": "Pending"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Customer Name",
+              "displayName": "Customer Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Customer Chat ID",
+              "displayName": "Customer Chat ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Handoff Reason",
+              "displayName": "Handoff Reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Language",
+              "displayName": "Language",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2096,
+        -144
+      ],
+      "id": "426ccfc5-b1ce-430a-a7e5-198a9f87ecf6",
+      "name": "Append row in sheet1"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').first().json.message.chat.id }}",
+        "text": "أهلًا بيك في Smart Dental Clinic 🦷  إزاي نقدر نساعدك النهارده؟",
+        "replyMarkup": "replyKeyboard",
+        "replyKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "حجز الموعد",
+                    "additionalFields": {}
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "إلغاء أو تعديل موعد",
+                    "additionalFields": {}
+                  },
+                  {
+                    "text": "حجز استشارة",
+                    "additionalFields": {}
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "طلب موظف الاستقبال",
+                    "additionalFields": {}
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "replyKeyboardOptions": {
+          "resize_keyboard": true
+        },
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        784,
+        48
+      ],
+      "id": "db3bea11-ad3d-4e8d-ad39-159a112634ae",
+      "name": "Send a text message5"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.customer_message }}",
+                    "rightValue": "/start",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "d57cb969-745c-4e57-944c-72ae9ca0d981"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "40274be1-730d-4e5e-8fe9-6247000d9f08",
+                    "leftValue": "={{ $json.customer_message }}",
+                    "rightValue": "حجز الموعد",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "67b0b33a-4300-4194-a938-0213fce824a4",
+                    "leftValue": "={{ $json.customer_message }}",
+                    "rightValue": "إلغاء أو تعديل موعد",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "caa8c065-901c-48d8-a01f-ecdb46751a82",
+                    "leftValue": "={{ $json.customer_message }}",
+                    "rightValue": "حجز استشارة",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "caeaf4de-2584-4c38-8212-e91e282f6e0c",
+                    "leftValue": "={{ $json.customer_message }}",
+                    "rightValue": "طلب موظف الاستقبال",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        352,
+        176
+      ],
+      "id": "559153cd-cb32-4b28-9ba7-7d42a7a27f88",
+      "name": "Switch"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        928,
+        880
+      ],
+      "id": "1aeb5d3a-f324-43c0-b7e1-c6d3ccec8db9",
+      "name": "Google Gemini Chat Model1"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.output.intent }}",
+                    "rightValue": "booking",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "beaa7d0c-b37f-44f6-bcf2-1b307c58dfb9"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "f3e213bf-e4dc-472e-a654-534850bd475b",
+                    "leftValue": "={{ $json.output.intent }}",
+                    "rightValue": "closing",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "8e30faa7-9e79-4880-94f9-2ffa82173da8",
+                    "leftValue": "={{ $json.output.intent }}",
+                    "rightValue": "general",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "5759476b-a9b9-4dc3-ac61-dbd9178b0741",
+                    "leftValue": "={{ $json.output.needs_human }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        1200,
+        416
+      ],
+      "id": "d5904d8f-bfc7-4ae3-940a-4405fda71bb6",
+      "name": "Switch1"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').first().json.message.chat.id }}",
+        "text": "={{ $json.output.clarification_message }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1424,
+        352
+      ],
+      "id": "5a56ee3f-e8ce-40f4-90cb-96057b784d23",
+      "name": "Send a text message6"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').first().json.message.chat.id }}",
+        "text": "={{ $json.output.clarification_message }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1424,
+        544
+      ],
+      "id": "ad4443a8-7101-49a2-9f91-17e66ebf96e0",
+      "name": "Send a text message7"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').first().json.message.chat.id }}",
+        "text": "={{ $json.output.clarification_message }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1424,
+        736
+      ],
+      "id": "4be2b7a6-4b24-4d5d-9a03-e87cf23c4016",
+      "name": "Send a text message8"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Get many events",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send a text message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get many events": {
+      "main": [
+        [
+          {
+            "node": "If1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If1": {
+      "main": [
+        [
+          {
+            "node": "Send a text message2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create an event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create an event": {
+      "main": [
+        [
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Switch1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append row in sheet": {
+      "main": [
+        [
+          {
+            "node": "Send a text message1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If2": {
+      "main": [
+        [
+          {
+            "node": "Send a text message4",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send a text message3": {
+      "main": [
+        [
+          {
+            "node": "Append row in sheet1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send a text message4": {
+      "main": [
+        [
+          {
+            "node": "Send a text message3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send a text message5": {
+      "main": [
+        []
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "Send a text message5",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Structured Output Parser",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch1": {
+      "main": [
+        [
+          {
+            "node": "If2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send a text message6",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send a text message7",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send a text message8",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "nodeGroups": [],
+  "tags": []
+}
